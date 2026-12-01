@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 
 class ReadingIn(BaseModel):
@@ -11,11 +11,18 @@ class ReadingIn(BaseModel):
     type_of_sensor: str
     room_number: Annotated[int, Field(strict=True)]
     sensor_position: str
-    # Must include a timezone offset, e.g. "2026-11-30T08:15:00+02:00".
     sensor_time: AwareDatetime
-    # strict=True: "5.2" (text) is rejected instead of being converted (R1).
     temperature: Annotated[float, Field(strict=True, allow_inf_nan=False)]
 
 
-class ReadingOut(ReadingIn):
+class ReadingOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    sensor_id: str
+    type_of_sensor: str
+    room_number: int
+    sensor_position: str
+    sensor_time: datetime
+    temperature: float
     received_at: datetime
