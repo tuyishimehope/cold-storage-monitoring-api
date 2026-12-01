@@ -34,7 +34,9 @@ def run(
     for i in range(count):
         reading = make_reading(sensor_id, room, position, temp)
         try:
-            response = httpx.post(f"{API_URL}/api/v1/readings", json=reading, timeout=10)
+            response = httpx.post(
+                f"{API_URL}/api/v1/readings", json=reading, timeout=10
+            )
             print(response.status_code, response.text)
         except httpx.HTTPError as e:
             print(f"send failed: {e!r}")
