@@ -8,6 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app.api.v1.readings.router import READINGS_ROUTER
+from app.api.v1.rooms.router import ROOMS_ROUTER
 from app.config.settings import settings
 from app.db.engine import async_engine
 
@@ -24,6 +25,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
 
 app = FastAPI(title=settings.APP_NAME, lifespan=lifespan)
 app.include_router(READINGS_ROUTER)
+app.include_router(ROOMS_ROUTER)
 
 
 @app.exception_handler(RequestValidationError)
