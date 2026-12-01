@@ -1,0 +1,42 @@
+# Local development stack: Postgres + the API (auto-reloads on code changes).
+# The checker and simulator services get added in later slices.
+# Values like ${POSTGRES_USER} come from .env (docker compose loads it automatically).
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      # Reachable from this machine only (for alembic/psql run outside Docker).
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: .
+    env_file: .env
+    environment:
+      # Inside Docker the database host is the service name, not localhost.
+      # This overrides the DATABASE_URL in .env, which is for running on the host.
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      UVICORN_ARGS: --reload --reload-dir app
+    volumes:
+      # Live code: edits on your machine reload the API without a rebuild.
+      - ./app:/app/app
+      - ./alembic:/app/alembic
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${API_PORT:-8000}:8000"
+    restart: unless-stopped
+
+volumes:
+  pgdata:
