@@ -2,9 +2,9 @@ import logging
 
 from fastapi import APIRouter, status
 
-from app.api.v1.readings.schemas import ReadingIn, ReadingOut
 from app.db.dependency import SessionDep
 from app.models.model import SensorReading
+from app.schemas.readings import ReadingIn, ReadingOut
 from app.service.readings.service import store_reading
 
 logger = logging.getLogger(__name__)
