@@ -16,10 +16,12 @@ class Settings(BaseSettings):
 
     # Monitoring rules (assumptions until a real manager confirms them).
     STALE_AFTER_MINUTES: int = 10  # N: no reading for longer -> "no recent data"
-    # Default range for a new room, and for readings from a room that is not
-    # registered yet. A registered room keeps its own min/max.
+    # Default range for a new room; each room then keeps its own min/max.
     TEMP_MIN_C: float = 2.0  # exactly 2.0 is safe
     TEMP_MAX_C: float = 8.0  # exactly 8.0 is safe
+    # An out-of-range alert closes only when the temperature is back inside
+    # the range by this much (stops one alert per reading near the edge).
+    RESOLVE_MARGIN_C: float = 0.5
 
     # Alerts: if nobody acknowledges an alert within this time after the
     # primary contact was told, the backup contact is told too.

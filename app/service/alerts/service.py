@@ -2,7 +2,7 @@
 
 One rule (`wanted_alerts`) decides which alerts a sensor should have open,
 from its newest reading. Ingest applies it at once for the sensor that just
-reported; the checker applies it to every registered sensor on a timer (that
+reported; the checker applies it to every active sensor on a timer (that
 is how silence is noticed, and it repairs anything ingest missed).
 
 Telling people: the room's primary contact first. If nobody acknowledges
@@ -12,13 +12,11 @@ recorded in alert_notification.
 
 import logging
 from collections.abc import Sequence
-from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import Select, and_, or_, select, true, update
+from sqlalchemy import DateTime, Float, Select, and_, literal, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 from app.config.settings import settings
 from app.models.model import (
@@ -28,12 +26,12 @@ from app.models.model import (
     ContactRole,
     Room,
     Sensor,
-    SensorReading,
     UserAccount,
 )
 from app.service.alerts.notifier import Notifier
 from app.service.errors import NotFoundError
-from app.service.rooms.service import Rules, is_out_of_range, is_stale
+from app.service.rules import Rules, is_back_in_range, is_out_of_range, is_stale
+from app.service.sensors.state import SensorState, sensor_states
 
 logger = logging.getLogger(__name__)
 
@@ -46,18 +44,26 @@ def wanted_alerts(
     last_seen: datetime,
     now: datetime,
     rules: Rules,
+    range_alert_open: bool = False,
 ) -> set[AlertKind]:
     """Which alerts should be open for a sensor right now.
 
     last_seen: when the newest reading arrived, or when the sensor was
     registered if it never reported (so a new sensor gets a grace period).
     A silent sensor keeps its range alert: the last thing it said was bad.
+    An open range alert stays open until the temperature is clearly back in
+    range (hysteresis), so a sensor hovering at the edge raises one alert.
     """
     wanted: set[AlertKind] = set()
     if is_stale(last_seen, now, rules):
         wanted.add(AlertKind.SENSOR_SILENT)
-    if latest_temperature is not None and is_out_of_range(latest_temperature, rules):
-        wanted.add(AlertKind.OUT_OF_RANGE)
+    if latest_temperature is not None:
+        if range_alert_open:
+            still_bad = not is_back_in_range(latest_temperature, rules)
+        else:
+            still_bad = is_out_of_range(latest_temperature, rules)
+        if still_bad:
+            wanted.add(AlertKind.OUT_OF_RANGE)
     return wanted
 
 
@@ -99,70 +105,39 @@ def alert_message(alert: Alert, room: Room, role: ContactRole) -> str:
 # --- Opening and resolving -----------------------------------------------------
 
 
-@dataclass(frozen=True)
-class SensorState:
-    sensor: Sensor
-    room: Room
-    latest: SensorReading | None
-
-    @property
-    def last_seen(self) -> datetime:
-        if self.latest is None:
-            return self.sensor.created_at
-        # A reading from before the sensor was registered doesn't count.
-        return max(self.latest.received_at, self.sensor.created_at)
-
-
-def _sensor_states_query() -> Select[Sensor, Room, SensorReading]:
-    """Every registered sensor with its room and newest reading (or None).
-
-    LATERAL ... LIMIT 1 reads one index entry per sensor, so the cost stays
-    flat as history grows, and sensors that never reported still appear.
-    """
-    newest = (
-        select(SensorReading)
-        .where(SensorReading.sensor_id == Sensor.sensor_id)
-        .order_by(SensorReading.received_at.desc())
-        .limit(1)
-        .lateral()
-    )
-    latest = aliased(SensorReading, newest)
-    return (
-        select(Sensor, Room, latest)
-        .join(Room, Room.room_number == Sensor.room_number)
-        .outerjoin(latest, true())
-        .order_by(Sensor.sensor_id)
-    )
-
-
-async def sensor_states(
-    session: AsyncSession, sensor_id: str | None = None
-) -> list[SensorState]:
-    stmt = _sensor_states_query()
-    if sensor_id is not None:
-        stmt = stmt.where(Sensor.sensor_id == sensor_id)
-    rows = (await session.execute(stmt)).all()
-    return [SensorState(sensor, room, latest) for sensor, room, latest in rows]
-
-
 async def _open_alert(
     session: AsyncSession, state: SensorState, kind: AlertKind, now: datetime
 ) -> None:
+    reading = state.reading_since_active
     temperature = (
-        state.latest.temperature
-        if kind == AlertKind.OUT_OF_RANGE and state.latest is not None
+        reading.temperature
+        if kind == AlertKind.OUT_OF_RANGE and reading is not None
         else None
+    )
+    # Only while the sensor is still active. FOR SHARE waits for a running
+    # deactivation (which holds FOR UPDATE) and then sees its result, so an
+    # alert can't be opened just after the sensor was taken out of service.
+    still_active = (
+        select(
+            Sensor.sensor_id,
+            Sensor.room_number,
+            literal(kind.value),
+            literal(temperature, Float),
+            literal(now, DateTime(timezone=True)),
+        )
+        .where(
+            Sensor.sensor_id == state.sensor.sensor_id,
+            Sensor.deactivated_at.is_(None),
+        )
+        .with_for_update(read=True)
     )
     # The partial unique index allows one open alert per sensor and kind, so
     # this is a no-op if it is already open (even if two requests race).
     stmt = (
         insert(Alert)
-        .values(
-            sensor_id=state.sensor.sensor_id,
-            room_number=state.room.room_number,
-            kind=kind,
-            temperature=temperature,
-            opened_at=now,
+        .from_select(
+            ["sensor_id", "room_number", "kind", "temperature", "opened_at"],
+            still_active,
         )
         .on_conflict_do_nothing(
             index_elements=["sensor_id", "kind"],
@@ -181,7 +156,7 @@ async def _open_alert(
         )
 
 
-async def _resolve_alerts(
+async def resolve_alerts(
     session: AsyncSession, sensor_id: str, kinds: Sequence[AlertKind], now: datetime
 ) -> None:
     if not kinds:
@@ -203,11 +178,18 @@ async def _resolve_alerts(
 async def apply_rules(session: AsyncSession, state: SensorState, now: datetime) -> None:
     """Open the alerts the sensor should have, and resolve the others."""
     rules = Rules.for_room(state.room)
-    latest_temp = state.latest.temperature if state.latest else None
-    wanted = wanted_alerts(latest_temp, state.last_seen, now, rules)
+    reading = state.reading_since_active
+    latest_temp = reading.temperature if reading else None
+    wanted = wanted_alerts(
+        latest_temp,
+        state.last_seen,
+        now,
+        rules,
+        range_alert_open=AlertKind.OUT_OF_RANGE in state.open_alerts,
+    )
     for kind in wanted:
         await _open_alert(session, state, kind, now)
-    await _resolve_alerts(
+    await resolve_alerts(
         session, state.sensor.sensor_id, [k for k in AlertKind if k not in wanted], now
     )
 
@@ -312,9 +294,8 @@ async def check_sensor(
     session: AsyncSession, sensor_id: str, notifier: Notifier, now: datetime
 ) -> None:
     """After a reading arrives: update this sensor's alerts and tell people."""
-    states = await sensor_states(session, sensor_id)
-    if not states:
-        logger.warning("reading from unregistered sensor %s: no alerts", sensor_id)
+    states = await sensor_states(session, sensor_id=sensor_id)
+    if not states:  # deactivated between the key check and now
         return
     await apply_rules(session, states[0], now)
     await session.commit()

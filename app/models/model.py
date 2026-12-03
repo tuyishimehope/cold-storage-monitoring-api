@@ -10,8 +10,9 @@ from app.db.base import Base
 class SensorReading(Base):
     """One stored sensor message. Rows are never edited or deleted (proof rule).
 
-    room_number and sensor_id are kept as sent, without foreign keys: a message
-    from a sensor or room that is not registered yet is still stored.
+    Only an active, registered sensor can send (its API key is checked), but
+    room_number and sensor_id are kept as sent, without foreign keys, so the
+    record stays as received even if the sensor is later removed.
     """
 
     __tablename__ = "sensor_reading"
@@ -88,7 +89,8 @@ class Room(Base):
 
 
 class Sensor(Base):
-    """A registered sensor. Only registered sensors raise alerts."""
+    """A registered sensor. Only an active sensor may send readings, is
+    watched for silence, and raises alerts."""
 
     __tablename__ = "sensor"
 
@@ -99,6 +101,22 @@ class Sensor(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    # SHA-256 of the sensor's API key; the key itself is shown once, never
+    # stored. None: no key yet (the sensor can't send until one is issued).
+    api_key_hash: Mapped[str | None]
+    # Set when the sensor is taken out of service; None while active.
+    deactivated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Start of the current active period (registration or reactivation): the
+    # silence check gives a sensor STALE_AFTER_MINUTES from here to report.
+    active_since: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    @property
+    def has_api_key(self) -> bool:
+        return self.api_key_hash is not None
+
+    __table_args__ = (Index("uq_sensor_api_key_hash", "api_key_hash", unique=True),)
 
 
 class Batch(Base):

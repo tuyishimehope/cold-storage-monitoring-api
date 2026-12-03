@@ -13,18 +13,21 @@ class ReadingStatus(StrEnum):
 
 
 class SensorCurrent(BaseModel):
-    """The newest reading of one sensor, with its status."""
+    """One active sensor's newest reading (None if it never reported), with
+    its status."""
 
     sensor_id: str
+    type_of_sensor: str
     sensor_position: str
-    temperature: float
-    sensor_time: datetime
-    received_at: datetime
+    temperature: float | None
+    sensor_time: datetime | None
+    received_at: datetime | None
     status: ReadingStatus
 
 
 class RoomCurrent(BaseModel):
-    """Current state of a room: every sensor, and the room's worst status."""
+    """Current state of a room: every active sensor, and the room's worst
+    status."""
 
     room_number: int
     status: ReadingStatus

@@ -1,10 +1,12 @@
 """Admin actions: clients, rooms, sensors and batches."""
 
+from datetime import datetime
+
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.model import Batch, Client, Role, Room, Sensor, UserAccount
+from app.models.model import AlertKind, Batch, Client, Role, Room, Sensor, UserAccount
 from app.schemas.admin import (
     BatchEnd,
     BatchIn,
@@ -12,9 +14,13 @@ from app.schemas.admin import (
     ClientOut,
     RoomIn,
     SensorIn,
+    SensorKey,
+    SensorOut,
 )
+from app.service.alerts.service import resolve_alerts
 from app.service.auth.service import hash_password, normalize_email
 from app.service.errors import ConflictError, InvalidRequestError, NotFoundError
+from app.service.sensors.keys import hash_api_key, new_api_key
 
 
 async def _commit_or_conflict(session: AsyncSession, message: str) -> None:
@@ -60,14 +66,64 @@ async def create_room(session: AsyncSession, data: RoomIn) -> Room:
     return room
 
 
-async def create_sensor(session: AsyncSession, data: SensorIn) -> Sensor:
+async def create_sensor(session: AsyncSession, data: SensorIn) -> SensorKey:
+    """Register a sensor and issue its API key (returned once, never stored)."""
     if not await session.get(Room, data.room_number):
         raise NotFoundError(f"Room {data.room_number} not found")
     if await session.get(Sensor, data.sensor_id):
         raise ConflictError(f"Sensor {data.sensor_id} already exists")
-    sensor = Sensor(**data.model_dump())
+    api_key = new_api_key()
+    sensor = Sensor(**data.model_dump(), api_key_hash=hash_api_key(api_key))
     session.add(sensor)
     await _commit_or_conflict(session, f"Sensor {data.sensor_id} already exists")
+    await session.refresh(sensor)
+    return SensorKey(sensor=SensorOut.model_validate(sensor), api_key=api_key)
+
+
+async def _get_sensor_for_update(session: AsyncSession, sensor_id: str) -> Sensor:
+    sensor = await session.get(Sensor, sensor_id, with_for_update=True)
+    if sensor is None:
+        raise NotFoundError(f"Sensor {sensor_id} not found")
+    return sensor
+
+
+async def rotate_sensor_key(session: AsyncSession, sensor_id: str) -> SensorKey:
+    """Issue a new key; the old one stops working at once (e.g. after a leak,
+    or for sensors registered before keys existed)."""
+    sensor = await _get_sensor_for_update(session, sensor_id)
+    api_key = new_api_key()
+    sensor.api_key_hash = hash_api_key(api_key)
+    await session.commit()
+    await session.refresh(sensor)
+    return SensorKey(sensor=SensorOut.model_validate(sensor), api_key=api_key)
+
+
+async def deactivate_sensor(
+    session: AsyncSession, sensor_id: str, now: datetime
+) -> Sensor:
+    """Take a sensor out of service: its key stops working, it is no longer
+    watched for silence, and its open alerts are resolved."""
+    sensor = await _get_sensor_for_update(session, sensor_id)
+    if sensor.deactivated_at is not None:
+        raise ConflictError(f"Sensor {sensor_id} is already deactivated")
+    sensor.deactivated_at = now
+    await resolve_alerts(session, sensor_id, list(AlertKind), now)
+    await session.commit()
+    await session.refresh(sensor)
+    return sensor
+
+
+async def reactivate_sensor(
+    session: AsyncSession, sensor_id: str, now: datetime
+) -> Sensor:
+    """Back in service: its key works again, and it has STALE_AFTER_MINUTES
+    to send a reading before it counts as silent."""
+    sensor = await _get_sensor_for_update(session, sensor_id)
+    if sensor.deactivated_at is None:
+        raise ConflictError(f"Sensor {sensor_id} is already active")
+    sensor.deactivated_at = None
+    sensor.active_since = now
+    await session.commit()
     await session.refresh(sensor)
     return sensor
 

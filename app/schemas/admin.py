@@ -88,6 +88,17 @@ class SensorOut(BaseModel):
     type_of_sensor: str
     sensor_position: str
     created_at: datetime
+    active_since: datetime
+    deactivated_at: datetime | None
+    has_api_key: bool
+
+
+class SensorKey(BaseModel):
+    """The sensor's API key. Shown only in this response: it is not stored,
+    so copy it into the sensor's config now (header X-Sensor-Key)."""
+
+    sensor: SensorOut
+    api_key: str
 
 
 # --- Batches -----------------------------------------------------------------

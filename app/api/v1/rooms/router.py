@@ -22,9 +22,7 @@ async def read_current_room(
 ) -> RoomCurrent:
     room = await get_current_room(session, room_number, now=datetime.now(UTC))
     if room is None:
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND, f"No readings for room {room_number}"
-        )
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Room {room_number} not found")
     return room
 
 
