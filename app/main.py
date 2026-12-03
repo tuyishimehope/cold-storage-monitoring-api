@@ -7,8 +7,9 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from app.api.ops import OPS_ROUTER
 from app.api.v1.admin.router import ADMIN_ROUTER
-from app.api.v1.alerts.router import ALERTS_ROUTER
+from app.api.v1.alerts.router import ACK_ROUTER, ALERTS_ROUTER
 from app.api.v1.auth.router import AUTH_ROUTER
 from app.api.v1.me.router import ME_ROUTER
 from app.api.v1.readings.router import READINGS_ROUTER
@@ -29,9 +30,11 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
 
 
 app = FastAPI(title=settings.APP_NAME, lifespan=lifespan)
+app.include_router(OPS_ROUTER)
 app.include_router(AUTH_ROUTER)
 app.include_router(READINGS_ROUTER)
 app.include_router(ROOMS_ROUTER)
+app.include_router(ACK_ROUTER)  # before ALERTS_ROUTER: no login needed
 app.include_router(ALERTS_ROUTER)
 app.include_router(ADMIN_ROUTER)
 app.include_router(ME_ROUTER)
@@ -59,8 +62,3 @@ async def service_error(_request: Request, exc: Exception) -> JSONResponse:
 
 for _error in _ERROR_STATUS:
     app.add_exception_handler(_error, service_error)
-
-
-@app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "live"}

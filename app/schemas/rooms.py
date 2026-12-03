@@ -19,7 +19,8 @@ class SensorCurrent(BaseModel):
     sensor_id: str
     type_of_sensor: str
     sensor_position: str
-    temperature: float | None
+    temperature: float | None  # the sensor's value, in its own unit
+    unit: str
     sensor_time: datetime | None
     received_at: datetime | None
     status: ReadingStatus
@@ -33,3 +34,10 @@ class RoomCurrent(BaseModel):
     status: ReadingStatus
     checked_at: datetime
     sensors: list[SensorCurrent]
+
+
+class RoomOverview(RoomCurrent):
+    """A room on the overview: its current state and open alert counts."""
+
+    name: str
+    open_alerts: dict[str, int]  # alert kind -> count

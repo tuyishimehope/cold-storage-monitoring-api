@@ -36,6 +36,8 @@ async def authenticate(
         return None
     if not _password_hash.verify(password, user.password_hash):
         return None
+    if not user.is_active:
+        return None
     return user
 
 

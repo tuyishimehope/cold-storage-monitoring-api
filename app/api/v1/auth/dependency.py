@@ -17,7 +17,8 @@ async def get_current_user(
 ) -> UserAccount:
     user_id = user_id_from_token(token)
     user = await session.get(UserAccount, user_id) if user_id is not None else None
-    if user is None:
+    # Checked on every request, so switching a login off takes effect at once.
+    if user is None or not user.is_active:
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,
             "Invalid or expired token",
@@ -41,5 +42,15 @@ async def require_client(user: CurrentUser) -> UserAccount:
     return user
 
 
+async def require_client_manager(user: CurrentUser) -> UserAccount:
+    user = await require_client(user)
+    if not user.can_manage_users:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "Only your organisation's user managers"
+        )
+    return user
+
+
 AdminUser = Annotated[UserAccount, Depends(require_admin)]
 ClientUser = Annotated[UserAccount, Depends(require_client)]
+ClientManager = Annotated[UserAccount, Depends(require_client_manager)]

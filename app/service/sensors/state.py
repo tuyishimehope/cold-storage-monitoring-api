@@ -12,7 +12,8 @@ from sqlalchemy import Select, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.models.model import Alert, AlertKind, Room, Sensor, SensorReading
+from app.models.model import Alert, AlertKind, Room, RoomLimit, Sensor, SensorReading
+from app.service.rules import Rules
 
 
 @dataclass(frozen=True)
@@ -21,6 +22,11 @@ class SensorState:
     room: Room
     latest: SensorReading | None
     open_alerts: frozenset[AlertKind] = field(default_factory=frozenset)
+    limits: dict[str, RoomLimit] = field(default_factory=dict)
+
+    @property
+    def rules(self) -> Rules:
+        return Rules.for_sensor(self.room, self.sensor.type_of_sensor, self.limits)
 
     @property
     def last_seen(self) -> datetime:
@@ -86,7 +92,34 @@ async def sensor_states(
     for alert_sensor_id, kind in alert_rows.all():
         open_alerts[alert_sensor_id].add(AlertKind(kind))
 
+    limits = await room_limits(session, {room.room_number for _, room, _ in rows})
     return [
-        SensorState(sensor, room, latest, frozenset(open_alerts[sensor.sensor_id]))
+        SensorState(
+            sensor,
+            room,
+            latest,
+            frozenset(open_alerts[sensor.sensor_id]),
+            limits.get(room.room_number, {}),
+        )
         for sensor, room, latest in rows
     ]
+
+
+async def room_limits(
+    session: AsyncSession, room_numbers: set[int]
+) -> dict[int, dict[str, RoomLimit]]:
+    """Limits per room and sensor type (temperature's are on the room)."""
+    result = await session.scalars(
+        select(RoomLimit).where(RoomLimit.room_number.in_(room_numbers))
+    )
+    by_room: defaultdict[int, dict[str, RoomLimit]] = defaultdict(dict)
+    for limit in result.all():
+        by_room[limit.room_number][limit.type_of_sensor] = limit
+    return dict(by_room)
+
+
+async def rules_for(session: AsyncSession, sensor: Sensor, room: Room) -> Rules:
+    limits = await room_limits(session, {room.room_number})
+    return Rules.for_sensor(
+        room, sensor.type_of_sensor, limits.get(room.room_number, {})
+    )

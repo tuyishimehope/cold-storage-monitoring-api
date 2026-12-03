@@ -33,7 +33,7 @@ async def receive_reading(
         raise HTTPException(
             status.HTTP_403_FORBIDDEN, "This key belongs to a different sensor"
         )
-    saved = await store_reading(session, reading)
+    saved = await store_reading(session, reading, sensor)
     # Copied now: a rollback below would expire the ORM object.
     out = ReadingOut.model_validate(saved)
     logger.info(

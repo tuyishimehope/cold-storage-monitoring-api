@@ -21,11 +21,23 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 
+def include_object(
+    obj: object, name: str | None, type_: str, reflected: bool, compare_to: object
+) -> bool:
+    """Leave sensor_reading's monthly partitions, its default partition and
+    archived (detached) months alone: they are made at runtime, not by
+    models, and autogenerate must never propose dropping them."""
+    table = getattr(obj, "table", obj) if type_ == "index" else obj
+    table_name = getattr(table, "name", name) or ""
+    return not (reflected and table_name.startswith("sensor_reading_"))
+
+
 def run_migrations_offline() -> None:
     """Print the SQL instead of running it (alembic upgrade head --sql)."""
     context.configure(
         url=config.get_main_option("sqlalchemy.url"),
         target_metadata=target_metadata,
+        include_object=include_object,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
     )
@@ -34,7 +46,11 @@ def run_migrations_offline() -> None:
 
 
 def do_run_migrations(connection: Connection) -> None:
-    context.configure(connection=connection, target_metadata=target_metadata)
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        include_object=include_object,
+    )
     with context.begin_transaction():
         context.run_migrations()
 

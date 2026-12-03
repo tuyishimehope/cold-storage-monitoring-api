@@ -220,3 +220,5 @@ __marimo__/
 .env.production
 sample-reports/
 *.db
+# Archived months of readings (python -m app.cli archive-month)
+archives/

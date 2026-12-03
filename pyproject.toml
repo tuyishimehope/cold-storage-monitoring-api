@@ -16,6 +16,8 @@ dependencies = [
     "alembic",
     "pwdlib[argon2]",
     "PyJWT",
+    "tzdata>=2026.6",
+    "httpx>=0.29.0",
 ]
 
 [tool.setuptools.packages.find]
