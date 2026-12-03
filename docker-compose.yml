@@ -1,5 +1,5 @@
 # Local development stack: Postgres + the API (auto-reloads on code changes).
-# The checker and simulator services get added in later slices.
+# The checker watches for silent sensors and escalates unacknowledged alerts.
 # Values like ${POSTGRES_USER} come from .env (docker compose loads it automatically).
 services:
   postgres:
@@ -36,6 +36,20 @@ services:
         condition: service_healthy
     ports:
       - "${API_PORT:-8000}:8000"
+    restart: unless-stopped
+
+  checker:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    volumes:
+      - ./app:/app/app
+    # The api container applies migrations on start; wait for it to be up.
+    command: ["python", "-m", "app.checker"]
+    depends_on:
+      api:
+        condition: service_started
     restart: unless-stopped
 
 volumes:

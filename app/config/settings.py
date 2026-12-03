@@ -10,11 +10,25 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = "development"
     DATABASE_URL: str
 
+    # Auth: signs the login tokens. Use a long random value (see .env.example).
+    JWT_SECRET: str
+    JWT_EXPIRE_MINUTES: int = 60
+
     # Monitoring rules (assumptions until a real manager confirms them).
-    # They move to a per-room setting when the rooms table exists (R9).
     STALE_AFTER_MINUTES: int = 10  # N: no reading for longer -> "no recent data"
+    # Default range for a new room, and for readings from a room that is not
+    # registered yet. A registered room keeps its own min/max.
     TEMP_MIN_C: float = 2.0  # exactly 2.0 is safe
     TEMP_MAX_C: float = 8.0  # exactly 8.0 is safe
+
+    # Alerts: if nobody acknowledges an alert within this time after the
+    # primary contact was told, the backup contact is told too.
+    ESCALATE_AFTER_MINUTES: int = 15
+    # How often the checker looks for silent sensors and due notifications.
+    CHECK_INTERVAL_SECONDS: int = 30
+
+    # History: the most readings returned in one page.
+    HISTORY_PAGE_MAX: int = 5000
 
 
 settings = Settings()  # type: ignore[call-arg]

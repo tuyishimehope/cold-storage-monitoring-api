@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.settings import settings
-from app.models.model import SensorReading
+from app.models.model import Room, SensorReading
 from app.schemas.rooms import ReadingStatus, RoomCurrent, SensorCurrent
 
 # Order of urgency, used to pick the room's status from its sensors.
@@ -18,7 +18,7 @@ _URGENCY = list(ReadingStatus)
 
 @dataclass(frozen=True)
 class Rules:
-    """Thresholds for one room. Today from settings; later per room (R9)."""
+    """Thresholds for one room: its own range, or the defaults if unregistered."""
 
     min_c: float
     max_c: float
@@ -32,19 +32,37 @@ class Rules:
             stale_after=timedelta(minutes=settings.STALE_AFTER_MINUTES),
         )
 
+    @classmethod
+    def for_room(cls, room: Room | None) -> "Rules":
+        if room is None:
+            return cls.from_settings()
+        return cls(
+            min_c=room.min_c,
+            max_c=room.max_c,
+            stale_after=timedelta(minutes=settings.STALE_AFTER_MINUTES),
+        )
+
 
 # --- Pure rules: no database, easy to test ----------------------------------
+
+
+def is_stale(last_seen: datetime, now: datetime, rules: Rules) -> bool:
+    # Uses received_at (server clock), because a sensor clock can be wrong.
+    return now - last_seen > rules.stale_after
+
+
+def is_out_of_range(temperature: float, rules: Rules) -> bool:
+    # Exactly min_c and exactly max_c are safe.
+    return temperature < rules.min_c or temperature > rules.max_c
 
 
 def sensor_status(
     temperature: float, received_at: datetime, now: datetime, rules: Rules
 ) -> ReadingStatus:
     # Staleness first: an old value says nothing about the room right now.
-    # Uses received_at (server clock), because a sensor clock can be wrong.
-    if now - received_at > rules.stale_after:
+    if is_stale(received_at, now, rules):
         return ReadingStatus.NO_RECENT_DATA
-    # Exactly min_c and exactly max_c are safe.
-    if temperature < rules.min_c or temperature > rules.max_c:
+    if is_out_of_range(temperature, rules):
         return ReadingStatus.OUT_OF_RANGE
     return ReadingStatus.OK
 
@@ -85,7 +103,7 @@ async def get_current_room(
     rules: Rules | None = None,
 ) -> RoomCurrent | None:
     """Current state of a room, or None if no sensor in it has ever reported."""
-    rules = rules or Rules.from_settings()
+    rules = rules or Rules.for_room(await session.get(Room, room_number))
     readings = await latest_reading_per_sensor(session, room_number)
     if not readings:
         return None
