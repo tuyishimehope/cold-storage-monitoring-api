@@ -7,10 +7,12 @@ import pytest
 from app.models import Alert, AlertKind, ContactRole
 from app.service.alerts.service import due_contact, wanted_alerts
 from app.service.history.service import clip_to_batch
-from app.service.rooms.service import Rules
+from app.service.rules import Rules, is_back_in_range
 
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
-RULES = Rules(min_c=2.0, max_c=8.0, stale_after=timedelta(minutes=10))
+RULES = Rules(
+    min_c=2.0, max_c=8.0, stale_after=timedelta(minutes=10), resolve_margin_c=0.5
+)
 ESCALATE = timedelta(minutes=15)
 
 
@@ -44,6 +46,33 @@ def test_wanted_alerts(
     assert (
         wanted_alerts(temperature, ago(last_seen_minutes_ago), NOW, RULES) == expected
     )
+
+
+@pytest.mark.parametrize(
+    ("temperature", "expected"),
+    [
+        (8.1, {AlertKind.OUT_OF_RANGE}),
+        (7.9, {AlertKind.OUT_OF_RANGE}),  # in range, but not clearly: stays open
+        (7.5, set()),  # max minus margin: closes
+        (2.4, {AlertKind.OUT_OF_RANGE}),
+        (2.5, set()),
+    ],
+)
+def test_open_range_alert_closes_only_clearly_inside(
+    temperature: float, expected: set[AlertKind]
+) -> None:
+    wanted = wanted_alerts(temperature, ago(1), NOW, RULES, range_alert_open=True)
+    assert wanted == expected
+
+
+def test_margin_never_swallows_a_narrow_range() -> None:
+    narrow = Rules(
+        min_c=4.0, max_c=5.0, stale_after=timedelta(minutes=10), resolve_margin_c=0.5
+    )
+    # Margin is capped at a quarter of the 1 °C range: 4.25..4.75 closes.
+    assert is_back_in_range(4.5, narrow)
+    assert is_back_in_range(4.25, narrow)
+    assert not is_back_in_range(4.2, narrow)
 
 
 # --- Who to tell -----------------------------------------------------------------

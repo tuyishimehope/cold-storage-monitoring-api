@@ -20,8 +20,9 @@ from app.config.settings import settings
 from app.db.base import Base
 from app.db.dependency import get_db_session
 from app.main import app
-from app.models import Client, Role, UserAccount
+from app.models import Client, Role, Room, Sensor, UserAccount
 from app.service.auth.service import create_access_token, hash_password
+from app.service.sensors.keys import hash_api_key, new_api_key
 
 _app_url = make_url(settings.DATABASE_URL)
 TEST_DB_URL = _app_url.set(database=f"{_app_url.database}_test")
@@ -149,3 +150,43 @@ async def make_client_user(session: AsyncSession, name: str, email: str) -> User
     session.add(user)
     await session.commit()
     return user
+
+
+async def add_room(
+    session: AsyncSession,
+    room_number: int = 1,
+    min_c: float = 2.0,
+    max_c: float = 8.0,
+) -> Room:
+    room = Room(
+        room_number=room_number,
+        name=f"Room {room_number}",
+        min_c=min_c,
+        max_c=max_c,
+        primary_contact="ops@example.com",
+        backup_contact="manager@example.com",
+    )
+    session.add(room)
+    await session.commit()
+    return room
+
+
+async def add_sensor(
+    session: AsyncSession,
+    sensor_id: str,
+    room_number: int = 1,
+    position: str = "near door",
+) -> tuple[Sensor, str]:
+    """A registered, active sensor and its API key."""
+    key = new_api_key()
+    sensor = Sensor(
+        sensor_id=sensor_id,
+        room_number=room_number,
+        type_of_sensor="temperature",
+        sensor_position=position,
+        api_key_hash=hash_api_key(key),
+    )
+    session.add(sensor)
+    await session.commit()
+    await session.refresh(sensor)
+    return sensor, key

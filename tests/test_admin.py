@@ -149,6 +149,7 @@ async def test_add_sensors_and_list_them_with_their_type(
             headers=admin_headers,
         )
         assert response.status_code == 201
+        assert response.json()["api_key"].startswith("csk_")  # shown once
 
     listed = (await client.get("/api/v1/admin/sensors", headers=admin_headers)).json()
 
@@ -156,6 +157,41 @@ async def test_add_sensors_and_list_them_with_their_type(
         ("S-01-A", "temperature"),
         ("S-01-B", "humidity"),
     ]
+    # The list never shows keys, only whether one is set.
+    assert all(s["has_api_key"] and "api_key" not in s for s in listed)
+    assert all(s["deactivated_at"] is None for s in listed)
+
+
+async def test_new_sensor_key_works_for_that_sensor(
+    client: AsyncClient, admin_headers: dict[str, str]
+) -> None:
+    await client.post("/api/v1/admin/rooms", json=ROOM, headers=admin_headers)
+    created = await client.post(
+        "/api/v1/admin/sensors",
+        json={
+            "sensor_id": "S-01-A",
+            "room_number": 1,
+            "type_of_sensor": "temperature",
+            "sensor_position": "door",
+        },
+        headers=admin_headers,
+    )
+    reading = {
+        "sensor_id": "S-01-A",
+        "type_of_sensor": "temperature",
+        "room_number": 1,
+        "sensor_position": "door",
+        "sensor_time": "2026-12-01T08:00:00Z",
+        "temperature": 5.0,
+    }
+
+    response = await client.post(
+        "/api/v1/readings",
+        json=reading,
+        headers={"X-Sensor-Key": created.json()["api_key"]},
+    )
+
+    assert response.status_code == 201
 
 
 async def test_sensor_needs_an_existing_room(
