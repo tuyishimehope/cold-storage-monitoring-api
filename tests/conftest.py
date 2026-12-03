@@ -6,6 +6,8 @@ is never touched.
 
 import asyncio
 from collections.abc import AsyncGenerator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -13,11 +15,13 @@ from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.api.v1.alerts.dependency import get_notifier
 from app.config.settings import settings
 from app.db.base import Base
 from app.db.dependency import get_db_session
 from app.main import app
-from app.models import SensorReading  # noqa: F401  -- registers the table
+from app.models import Client, Role, UserAccount
+from app.service.auth.service import create_access_token, hash_password
 
 _app_url = make_url(settings.DATABASE_URL)
 TEST_DB_URL = _app_url.set(database=f"{_app_url.database}_test")
@@ -61,20 +65,87 @@ async def session() -> AsyncGenerator[AsyncSession]:
     async with AsyncSession(engine, expire_on_commit=False) as s:
         yield s
     async with engine.begin() as conn:
-        await conn.execute(text("TRUNCATE sensor_reading RESTART IDENTITY"))
+        tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
+        await conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
     await engine.dispose()
 
 
+@dataclass
+class FakeNotifier:
+    """Records messages instead of sending them; can be told to fail."""
+
+    sent: list[tuple[str, str]] = field(default_factory=list)
+    fail: bool = False
+
+    async def send(self, contact: str, message: str) -> None:
+        if self.fail:
+            raise ConnectionError("notifier down")
+        self.sent.append((contact, message))
+
+    @property
+    def contacts(self) -> list[str]:
+        return [contact for contact, _ in self.sent]
+
+
 @pytest.fixture
-async def client(session: AsyncSession) -> AsyncGenerator[AsyncClient]:
+def notifier() -> FakeNotifier:
+    return FakeNotifier()
+
+
+@pytest.fixture
+async def client(
+    session: AsyncSession, notifier: FakeNotifier
+) -> AsyncGenerator[AsyncClient]:
     """HTTP client for the app, using the test session instead of the real DB."""
 
     async def _session_override() -> AsyncGenerator[AsyncSession]:
         yield session
 
     app.dependency_overrides[get_db_session] = _session_override
+    app.dependency_overrides[get_notifier] = lambda: notifier
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as c:
         yield c
     app.dependency_overrides.clear()
+
+
+PASSWORD = "correct-horse-battery"
+
+
+def bearer(user: UserAccount) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {create_access_token(user.id, datetime.now(UTC))}"
+    }
+
+
+@pytest.fixture
+async def admin(session: AsyncSession) -> UserAccount:
+    user = UserAccount(
+        email="admin@example.com",
+        password_hash=hash_password(PASSWORD),
+        role=Role.ADMIN,
+    )
+    session.add(user)
+    await session.commit()
+    return user
+
+
+@pytest.fixture
+def admin_headers(admin: UserAccount) -> dict[str, str]:
+    return bearer(admin)
+
+
+async def make_client_user(session: AsyncSession, name: str, email: str) -> UserAccount:
+    company = Client(name=name)
+    session.add(company)
+    await session.flush()
+    user = UserAccount(
+        email=email,
+        password_hash=hash_password(PASSWORD),
+        role=Role.CLIENT,
+        client_id=company.id,
+    )
+    session.add(user)
+    await session.commit()
+    return user
