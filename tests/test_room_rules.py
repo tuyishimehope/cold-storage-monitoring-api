@@ -10,7 +10,7 @@ from app.service.rooms.service import room_status, sensor_status
 from app.service.rules import Rules
 
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
-RULES = Rules(min_c=2.0, max_c=8.0, stale_after=timedelta(minutes=10))
+RULES = Rules(min_value=2.0, max_value=8.0, stale_after=timedelta(minutes=10))
 FRESH = NOW - timedelta(minutes=1)
 
 

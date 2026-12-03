@@ -7,7 +7,8 @@ is never touched.
 import asyncio
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -20,7 +21,7 @@ from app.config.settings import settings
 from app.db.base import Base
 from app.db.dependency import get_db_session
 from app.main import app
-from app.models import Client, Role, Room, Sensor, UserAccount
+from app.models import Client, Role, Room, RoomContact, Sensor, UserAccount
 from app.service.auth.service import create_access_token, hash_password
 from app.service.sensors.keys import hash_api_key, new_api_key
 
@@ -44,7 +45,16 @@ async def _create_test_database() -> None:
 
     engine = create_async_engine(TEST_DB_URL)
     async with engine.begin() as conn:
-        # Fresh tables from the models on every run.
+        # Months archived by earlier runs are detached tables, unknown to the
+        # models: drop them, then fresh tables from the models on every run.
+        leftovers = await conn.scalars(
+            text(
+                "SELECT tablename FROM pg_tables WHERE schemaname = 'public' "
+                "AND tablename LIKE 'sensor\\_reading\\_%'"
+            )
+        )
+        for name in leftovers.all():
+            await conn.execute(text(f'DROP TABLE IF EXISTS "{name}" CASCADE'))
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
     await engine.dispose()
@@ -68,6 +78,15 @@ async def session() -> AsyncGenerator[AsyncSession]:
     async with engine.begin() as conn:
         tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
         await conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
+        # Months archived by the test: detached tables the TRUNCATE misses.
+        archived = await conn.scalars(
+            text(
+                "SELECT tablename FROM pg_tables WHERE schemaname = 'public' "
+                "AND tablename LIKE 'sensor\\_reading\\_archived\\_%'"
+            )
+        )
+        for name in archived.all():
+            await conn.execute(text(f'DROP TABLE "{name}"'))
     await engine.dispose()
 
 
@@ -152,21 +171,39 @@ async def make_client_user(session: AsyncSession, name: str, email: str) -> User
     return user
 
 
+PRIMARY = "ops@example.com"
+BACKUP = "manager@example.com"
+
+
 async def add_room(
     session: AsyncSession,
     room_number: int = 1,
     min_c: float = 2.0,
     max_c: float = 8.0,
+    alert_delay_minutes: int = 0,
+    contacts: tuple[str, ...] = (PRIMARY, BACKUP),
 ) -> Room:
+    """A room whose alerts go out at once (no delay) to `contacts`, in order,
+    always on duty."""
     room = Room(
         room_number=room_number,
         name=f"Room {room_number}",
         min_c=min_c,
         max_c=max_c,
-        primary_contact="ops@example.com",
-        backup_contact="manager@example.com",
+        alert_delay_minutes=alert_delay_minutes,
     )
     session.add(room)
+    await session.flush()
+    for position, address in enumerate(contacts, start=1):
+        session.add(
+            RoomContact(
+                room_number=room_number,
+                position=position,
+                name=f"Contact {position}",
+                address=address,
+                days=list(range(7)),
+            )
+        )
     await session.commit()
     return room
 
@@ -176,13 +213,14 @@ async def add_sensor(
     sensor_id: str,
     room_number: int = 1,
     position: str = "near door",
+    type_of_sensor: str = "temperature",
 ) -> tuple[Sensor, str]:
     """A registered, active sensor and its API key."""
     key = new_api_key()
     sensor = Sensor(
         sensor_id=sensor_id,
         room_number=room_number,
-        type_of_sensor="temperature",
+        type_of_sensor=type_of_sensor,
         sensor_position=position,
         api_key_hash=hash_api_key(key),
     )
@@ -190,3 +228,39 @@ async def add_sensor(
     await session.commit()
     await session.refresh(sensor)
     return sensor, key
+
+
+@pytest.fixture
+def no_silence(monkeypatch: pytest.MonkeyPatch) -> None:
+    """For tests that jump the clock ahead: keep sensors from going silent."""
+    monkeypatch.setattr(settings, "STALE_AFTER_MINUTES", 30 * 24 * 60)
+
+
+async def post_reading(
+    client: AsyncClient,
+    key: str,
+    sensor_id: str,
+    value: float,
+    room_number: int = 1,
+    type_of_sensor: str = "temperature",
+    **extra: object,
+) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "sensor_id": sensor_id,
+        "type_of_sensor": type_of_sensor,
+        "room_number": room_number,
+        "sensor_position": "near door",
+        "sensor_time": datetime.now(UTC).isoformat(),
+        "temperature": value,
+        **extra,
+    }
+    response = await client.post(
+        "/api/v1/readings", json=body, headers={"X-Sensor-Key": key}
+    )
+    assert response.status_code == 201, response.text
+    result: dict[str, Any] = response.json()
+    return result
+
+
+def later(minutes: float) -> datetime:
+    return datetime.now(UTC) + timedelta(minutes=minutes)

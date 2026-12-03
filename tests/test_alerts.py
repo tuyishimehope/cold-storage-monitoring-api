@@ -143,7 +143,7 @@ async def test_out_of_range_reading_alerts_the_primary_contact(
     [alert] = await _alerts(session)
     assert alert.kind == AlertKind.OUT_OF_RANGE
     assert alert.temperature == 9.5
-    assert alert.primary_notified_at is not None
+    assert alert.first_notified_at is not None
     assert notifier.contacts == [PRIMARY]
     assert "9.5 °C" in notifier.sent[0][1]
 
@@ -257,10 +257,12 @@ async def test_deactivating_resolves_alerts_and_stops_watching(
 
     [alert] = await _alerts(session)
     assert alert.resolved_at is not None
-    # Long after: a removed sensor is not "silent", and nobody is told again.
+    # Whoever was told hears that it's over; then, long after, a removed
+    # sensor is not "silent", and nobody is told anything more.
     await check_all(session, notifier, later(24 * 60))
     assert len(await _alerts(session)) == 1
-    assert notifier.contacts == [PRIMARY]
+    assert notifier.contacts == [PRIMARY, PRIMARY]
+    assert notifier.sent[1][1].startswith("RESOLVED")
 
 
 async def test_deactivated_sensor_cannot_send(
@@ -331,11 +333,12 @@ async def test_unacknowledged_alert_escalates_to_backup_once(
     await check_all(session, notifier, later(30))
     assert notifier.contacts == [PRIMARY, BACKUP]
     assert notifier.sent[1][1].startswith("ESCALATED")
+    assert "Acknowledge: http" in notifier.sent[1][1]
 
     proof = (await session.scalars(select(AlertNotification))).all()
-    assert [(n.contact_role, n.contact) for n in proof] == [
-        ("primary", PRIMARY),
-        ("backup", BACKUP),
+    assert [(n.purpose, n.contact) for n in proof] == [
+        ("alert", PRIMARY),
+        ("escalation", BACKUP),
     ]
 
 
@@ -366,7 +369,7 @@ async def test_failed_message_is_retried_by_the_checker(
     notifier.fail = True
     await send(9.5)  # the reading is still accepted
     [alert] = await _alerts(session)
-    assert alert.primary_notified_at is None
+    assert alert.first_notified_at is None
 
     notifier.fail = False
     await check_all(session, notifier, later(1))
@@ -389,7 +392,7 @@ async def test_admin_lists_open_alerts_and_their_notifications(
             f"/api/v1/alerts/{alerts[0]['id']}/notifications", headers=admin_headers
         )
     ).json()
-    assert [(n["contact_role"], n["contact"]) for n in sent] == [("primary", PRIMARY)]
+    assert [(n["purpose"], n["contact"]) for n in sent] == [("alert", PRIMARY)]
 
 
 async def test_acknowledge_unknown_alert_is_404(

@@ -6,8 +6,8 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Batch, Room, SensorReading, UserAccount
-from tests.conftest import bearer, make_client_user
+from app.models import Batch, SensorReading, UserAccount
+from tests.conftest import add_room, bearer, make_client_user
 
 pytestmark = pytest.mark.anyio
 
@@ -30,6 +30,7 @@ def _reading(hours: float, room_number: int = 1, temp: float = 5.0) -> SensorRea
         sensor_position="door",
         sensor_time=at(hours),
         temperature=temp,
+        raw_temperature=temp,
         received_at=at(hours),
     )
 
@@ -45,17 +46,7 @@ async def readings(session: AsyncSession) -> None:
 
 
 async def _add_room(session: AsyncSession, number: int) -> None:
-    session.add(
-        Room(
-            room_number=number,
-            name=f"Room {number}",
-            min_c=2.0,
-            max_c=8.0,
-            primary_contact="ops@example.com",
-            backup_contact="boss@example.com",
-        )
-    )
-    await session.commit()
+    await add_room(session, number)
 
 
 async def _add_batch(

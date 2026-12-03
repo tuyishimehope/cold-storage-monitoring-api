@@ -15,8 +15,11 @@ ROOM: dict[str, Any] = {
     "name": "Vaccines A",
     "min_c": 2.0,
     "max_c": 8.0,
-    "primary_contact": "ops@example.com",
-    "backup_contact": "manager@example.com",
+    "alert_delay_minutes": 0,
+    "contacts": [
+        {"name": "Ops", "address": "ops@example.com"},
+        {"name": "Manager", "address": "+250788000111"},
+    ],
 }
 
 
@@ -111,7 +114,10 @@ async def test_add_room_and_reject_duplicate(
     again = await client.post("/api/v1/admin/rooms", json=ROOM, headers=admin_headers)
 
     assert first.status_code == 201
-    assert first.json()["primary_contact"] == "ops@example.com"
+    assert [c["address"] for c in first.json()["contacts"]] == [
+        "ops@example.com",
+        "+250788000111",
+    ]
     assert again.status_code == 409
 
 
@@ -120,7 +126,19 @@ async def test_add_room_and_reject_duplicate(
     [
         {"min_c": 8.0, "max_c": 2.0},
         {"min_c": 5.0, "max_c": 5.0},
-        {"backup_contact": "ops@example.com"},  # same as primary
+        {"contacts": [{"name": "Ops", "address": "ops@example.com"}]},  # one only
+        {
+            "contacts": [
+                {"name": "A", "address": "ops@example.com"},
+                {"name": "B", "address": "ops@example.com"},  # same address
+            ]
+        },
+        {
+            "contacts": [
+                {"name": "A", "address": "not an address"},
+                {"name": "B", "address": "b@example.com"},
+            ]
+        },
         {"room_number": 0},
     ],
 )

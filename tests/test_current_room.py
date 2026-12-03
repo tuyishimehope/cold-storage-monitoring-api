@@ -28,6 +28,7 @@ def _reading(
         sensor_position=position,
         sensor_time=sensor_time or received_at,
         temperature=temperature,
+        raw_temperature=temperature,
         received_at=received_at,
     )
 
